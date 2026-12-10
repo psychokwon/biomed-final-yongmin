@@ -36,13 +36,51 @@ const D={"chapters":[{"key":"w11_resp_inf","week":1,"weekName":"McLean (Microbio
 /*DATA*/
 const LS='biomedYM_';let S=null,set=null;
 function load(k){try{return JSON.parse(localStorage.getItem(LS+k))}catch(e){return null}}
-function save(){if(set)localStorage.setItem(LS+set.key,JSON.stringify(S));localStorage.setItem(LS+'last',set?set.key:'')}
+function save(){if(set)lput(set.key,JSON.stringify(S));lput('last',set?set.key:'')}
 function fresh(){return{mode:'study',ans:{},chk:{},cur:0,submitted:false,score:null,retry:null}}
+/* ---- cross-device sync (textdb.dev, no login) ---- */
+const SYNC_URL=window.__SYNC_URL||'https://textdb.dev/api/data/biomedym-9df9c96b-c432-44f8-8546-7ad0d16f63f4';
+const TSK=LS+'_ts',DIRTY=LS+'_dirty';let FRESH='';
+function tsMap(){try{return JSON.parse(localStorage.getItem(TSK))||{}}catch(e){return{}}}
+function setTs(k,t){const m=tsMap();m[k]=t;localStorage.setItem(TSK,JSON.stringify(m))}
+function lput(k,v){const cur=localStorage.getItem(LS+k);if(cur===v)return;
+  if(v===null)localStorage.removeItem(LS+k);else localStorage.setItem(LS+k,v);
+  setTs(k,(v===FRESH)?1:Date.now());markDirty()}
+let syncT=null,syncing=false,again=false,initial=true;
+function markDirty(){localStorage.setItem(DIRTY,'1');clearTimeout(syncT);syncT=setTimeout(sync,1500)}
+function buildDoc(){const m=tsMap(),d={};Object.keys(m).forEach(k=>{d[k]={t:m[k],v:localStorage.getItem(LS+k)}});return{v:1,d}}
+function mergeDoc(doc){const m=tsMap(),R=(doc&&doc.d)||{},ch=new Set();let push=false;
+  new Set([...Object.keys(m),...Object.keys(R)]).forEach(k=>{const lt=m[k]||0,rt=(R[k]&&R[k].t)||0;
+    if(rt>lt){const v=R[k].v;if(v===null||v===undefined)localStorage.removeItem(LS+k);else localStorage.setItem(LS+k,v);m[k]=rt;ch.add(k)}
+    else if(lt>rt)push=true});
+  localStorage.setItem(TSK,JSON.stringify(m));return{ch,push}}
+function applyRemote(ch,first){
+  if(ch.has('theme')){document.body.classList.toggle('dark',localStorage.getItem(LS+'theme')==='dark');setThemeBtn()}
+  if(first&&ch.has('last')){const p=findPack(localStorage.getItem(LS+'last'));
+    if(p&&ready(p)){set=p;S=load(p.key)||fresh();if(!S.chk)S.chk={};render();return}
+    if(set){home();return}}
+  if(set&&ch.has(set.key)){S=load(set.key)||fresh();if(!S.chk)S.chk={};const A=ctx(),n=ids().length;if(A.cur>=n)A.cur=Math.max(0,n-1);render()}
+  else if(!set&&[...ch].some(k=>k!=='last'&&k!=='theme'))home()}
+async function sync(){if(syncing){again=true;return}syncing=true;clearTimeout(syncT);
+  try{const r=await fetch(SYNC_URL,{cache:'no-store'});if(!r.ok)throw new Error('get '+r.status);
+    const txt=(await r.text()).trim();let doc={v:1,d:{}};if(txt){try{doc=JSON.parse(txt)}catch(e){}}
+    const {ch,push}=mergeDoc(doc);if(ch.size)applyRemote(ch,initial);initial=false;
+    if(push){const w=await fetch(SYNC_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(buildDoc())});if(!w.ok)throw new Error('post '+w.status)}
+    localStorage.removeItem(DIRTY)}
+  catch(e){initial=false;clearTimeout(syncT);syncT=setTimeout(sync,30000)}
+  finally{syncing=false;if(again){again=false;sync()}}}
+function flush(){if(localStorage.getItem(DIRTY)!=='1')return;const b=JSON.stringify(buildDoc());
+  try{if(navigator.sendBeacon&&navigator.sendBeacon(SYNC_URL,new Blob([b],{type:'text/plain'})))return}catch(e){}
+  try{fetch(SYNC_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:b,keepalive:true})}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flush();else sync()});
+addEventListener('pagehide',flush);addEventListener('online',()=>sync());
+setInterval(()=>{if(document.visibilityState==='visible')sync()},30000);
+FRESH=JSON.stringify(fresh());
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function md(s){return esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').split(/\n\n/).map(p=>'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('')}
 const th=localStorage.getItem(LS+'theme');if(th==='dark')document.body.classList.add('dark');
 function setThemeBtn(){theme.textContent=document.body.classList.contains('dark')?'Light':'Dark'}setThemeBtn();
-theme.onclick=()=>{document.body.classList.toggle('dark');localStorage.setItem(LS+'theme',document.body.classList.contains('dark')?'dark':'light');setThemeBtn()};
+theme.onclick=()=>{document.body.classList.toggle('dark');lput('theme',document.body.classList.contains('dark')?'dark':'light');setThemeBtn()};
 document.getElementById('home').onclick=home;
 function packs(){return D.chapters}
 function findPack(key){return D.chapters.find(c=>c.key===key)}
@@ -65,14 +103,14 @@ function progressLabel(s){
   if(st.score) return 'Submitted: '+st.score.c+'/'+st.score.t;
   return 'In progress: '+Object.keys(st.ans).length+'/'+n;
 }
-function home(){set=null;localStorage.setItem(LS+'last','');
+function home(){set=null;if(localStorage.getItem(LS+'last')!==null)lput('last','');
   const groups=weekGroups();
   const readyCh=D.chapters.filter(ready);
   const tot=readyCh.reduce((a,c)=>a+qCount(c),0);
   const nCh=D.chapters.length;
   const intro='<b>'+tot+' questions · '+readyCh.length+' chapters ready</b>'
-    +'<div class="mu">Chapters are grouped by professor. New chapters can be added to this same site — existing progress stays on this device, under the same chapter keys.</div>'
-    +'<div class="mu" style="margin-top:6px">Pick an answer (you can change it), then press <b>Check</b> to see the Korean translation, the answer, a detailed explanation, the source, and the original slide. Progress is saved on this device automatically, per chapter.</div>';
+    +'<div class="mu">Chapters are grouped by professor. New chapters can be added to this same site — existing progress is kept under the same chapter keys.</div>'
+    +'<div class="mu" style="margin-top:6px">Pick an answer (you can change it), then press <b>Check</b> to see the Korean translation, the answer, a detailed explanation, the source, and the original slide. Progress is saved automatically, per chapter, and synced across your devices.</div>';
   let h='<div class="card">'+intro+'</div>';
   groups.forEach(g=>{
     const nq=g.chapters.reduce((a,c)=>a+(ready(c)?qCount(c):0),0);
@@ -102,7 +140,7 @@ function home(){set=null;localStorage.setItem(LS+'last','');
   app.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>open_(b.dataset.k));
   app.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{
     const s=findPack(b.dataset.r);
-    if(confirm('Reset progress for '+s.name+' only?')){localStorage.removeItem(LS+s.key);home()}
+    if(confirm('Reset progress for '+s.name+' only?')){lput(s.key,null);home()}
   });
 }
 function open_(key){
@@ -169,8 +207,10 @@ function results(){const A=ctx(),L=ids();const r=L.filter(x=>A.ans[x]===D.q[x].a
   app.innerHTML=h;back.onclick=home;rev.onclick=()=>{A.cur=0;save();render()};
   if(window.rt)rt.onclick=()=>{S.retry={ids:w.concat(u),mode:'study',ans:{},chk:{},cur:0,submitted:false};save();render()};
   if(window.ex)ex.onclick=()=>{S.retry=null;save();results()}}
+(function(){const m=tsMap();let n=false;D.chapters.map(c=>c.key).concat(['last','theme']).forEach(k=>{if(localStorage.getItem(LS+k)!==null&&!(k in m)){m[k]=2;n=true}});if(n){localStorage.setItem(TSK,JSON.stringify(m));localStorage.setItem(DIRTY,'1')}})();
 const last=localStorage.getItem(LS+'last');
 const pack=findPack(last);
 if(pack && ready(pack)){set=pack;S=load(set.key)||fresh();if(!S.chk)S.chk={};save();render()}
 else home();
+sync();
 </script></body></html>
